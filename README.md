@@ -207,7 +207,7 @@ src/
 
 Основний канал — **GraphQL** (`POST https://production-graphql.olx.ua/graphql`, операція `OffersQuery`):
 
-- шукає **всю категорію** (`GQL_CATEGORY_ID` + `GQL_REGION_ID`), без текстового `query`: per-query видача OLX може віддавати застарілий знімок, тому точність добирає AI-фільтр (`MATCH_QUERY`);
+- шукає **всю категорію** (`GQL_CATEGORY_ID` + `GQL_CITY_ID`), без текстового `query`: per-query видача OLX може віддавати застарілий знімок, тому точність добирає AI-фільтр (`MATCH_QUERY`);
 - сортує `sort_by=created_at:desc`, тому нові та щойно підняті лоти завжди на початку. Це «активність», а не строгий `createdAt`: підняті старі лоти вже є в `state.seen` і не дають повторних алертів;
 - віддає `totalCount` (OLX ріже на 1000) і `visibleTotalCount` (реальна кількість збігів);
 - `distance` у GraphQL потребує `city_id` і є **м'яким** радіусом (15 км повертає й оголошення за ~25 км), тому відстань усе одно перевіряється на нашій стороні за координатами. Радіус береться з `MAX_DISTANCE_KM`, а якщо він не заданий — з `search[dist]` у `OLX_URL`.
@@ -360,8 +360,9 @@ journalctl -u olx-notify -f
 | `ERROR_THROTTLE_MINUTES` | мінімальний інтервал між помилками одного типу | `30` |
 | `GQL_ENABLED` | основне джерело — GraphQL (`false` — тільки SSR) | `true` |
 | `GQL_CATEGORY_ID` | id категорії для GraphQL; має відповідати `OLX_URL` | `101` |
-| `GQL_REGION_ID` | id регіону для GraphQL (Київська обл. = `25`); має відповідати `OLX_URL` | `25` |
-| `MAX_DISTANCE_KM` | радіус від центру міста; якщо не заданий — `search[dist]` з URL, інакше `30` | `30` |
+| `GQL_CITY_ID` | id міста для GraphQL (Київ = `268`); потрібен для `distance` | `268` |
+| `GQL_DISTANCE_KM` | серверний радіус; порожньо = `search[dist]` з URL; вимикає `distance` | — |
+| `MAX_DISTANCE_KM` | клієнтський запобіжник, якщо серверний радіус вимкнено; порожньо = 2× радіус або `30` | — |
 | `GQL_MAX_PAGES` | максимум 50-лотових GQL-сторінок за цикл (не плутати з `MAX_PAGES` для SSR) | `4` |
 | `SSR_SAFETY_MINUTES` | як часто робити повний SSR-скан як страховку | `30` |
 | `SHADOW_COMPARE` | увімкнути тіньове порівняння SSR↔GQL | `false` |

@@ -18,13 +18,20 @@ const KYIV = { lat: 50.4501, lon: 30.5234 };
 export interface GqlConfig {
   url: string;
   categoryId: string;
-  regionId: string;
+  /** OLX city id; required for the server-side `distance` filter (Kyiv = 268). */
+  cityId: string;
   priceFrom: string | null;
   priceTo: string | null;
   /**
-   * Ads farther than this from the city centre are dropped. GraphQL's `distance`
-   * needs `city_id` and is a soft radius (15 km still returns ads ~25 km away),
-   * so the real limit is enforced client-side.
+   * Server-side radius passed as `distance` (kilometres). OLX applies its own
+   * notion of distance: `distance=15` still returns Brovary/Irpin/Bucha, exactly
+   * like the SSR `search[dist]=15` listing. Null disables it.
+   */
+  distanceKm: number | null;
+  /**
+   * Client-side sanity guard, used only when `distanceKm` is null (or when OLX
+   * is expected to ignore the key). Kept generous on purpose: it must not fight
+   * OLX's own radius.
    */
   maxDistanceKm: number;
   /** Hard cap on 50-item pages per request. */
@@ -263,9 +270,12 @@ export async function fetchGqlAds(config: GqlConfig): Promise<GqlResult> {
 
   const searchParameters: Array<{ key: string; value: string }> = [
     { key: 'category_id', value: config.categoryId },
-    { key: 'region_id', value: config.regionId },
+    { key: 'city_id', value: config.cityId },
     { key: 'sort_by', value: NEWEST_FIRST },
   ];
+  if (config.distanceKm !== null) {
+    searchParameters.push({ key: 'distance', value: String(config.distanceKm) });
+  }
   if (config.priceFrom) {
     searchParameters.push({ key: 'filter_float_price:from', value: config.priceFrom });
   }
@@ -330,7 +340,10 @@ export async function fetchGqlAds(config: GqlConfig): Promise<GqlResult> {
       const lon = node.map?.lon;
       const distanceKm =
         typeof lat === 'number' && typeof lon === 'number' ? haversineKm(KYIV, { lat, lon }) : null;
-      if (distanceKm !== null && distanceKm > config.maxDistanceKm) {
+      // When the server-side radius is active, trust OLX's own notion of distance
+      // (it is looser than a straight-line circle: suburbs remain included).
+      const guardActive = config.distanceKm === null;
+      if (guardActive && distanceKm !== null && distanceKm > config.maxDistanceKm) {
         filteredByDistance += 1;
         continue;
       }

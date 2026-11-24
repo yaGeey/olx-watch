@@ -20,7 +20,10 @@ export interface ShadowConfig {
   /** Drop GQL ads farther than this from the city centre. */
   maxDistanceKm: number;
   categoryId: string;
-  regionId: string;
+  /** OLX city id; required for the server-side `distance` filter (Kyiv = 268). */
+  cityId: string;
+  /** Server-side radius (`distance`); null = rely on the client-side guard. */
+  distanceKm: number | null;
   priceFrom: string | null;
   priceTo: string | null;
   /** SSR pages fetched by the shadow probe. */
@@ -96,9 +99,12 @@ async function fetchGql(config: ShadowConfig): Promise<{ ads: GqlAd[]; ms: numbe
   const ads = new Map<number, GqlAd>();
   const params: Array<{ key: string; value: string }> = [
     { key: 'category_id', value: config.categoryId },
-    { key: 'region_id', value: config.regionId },
+    { key: 'city_id', value: config.cityId },
     { key: 'sort_by', value: NEWEST_FIRST },
   ];
+  if (config.distanceKm !== null) {
+    params.push({ key: 'distance', value: String(config.distanceKm) });
+  }
   if (config.priceFrom) params.push({ key: 'filter_float_price:from', value: config.priceFrom });
   if (config.priceTo) params.push({ key: 'filter_float_price:to', value: config.priceTo });
 

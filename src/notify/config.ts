@@ -82,10 +82,20 @@ function boolEnv(name: string, fallback: boolean): boolean {
   return /^(1|true|yes|on)$/i.test(raw.trim());
 }
 
-/** `search[dist]` from the URL, used as the default radius when no env override is set. */
-function urlDistanceKm(url: URL): number {
+/** `search[dist]` from the URL, or null when it is not a sensible number. */
+function urlDistanceKm(url: URL): number | null {
   const value = Number(url.searchParams.get('search[dist]'));
-  return Number.isFinite(value) && value >= 1 && value <= 200 ? value : 30;
+  return Number.isFinite(value) && value >= 1 && value <= 200 ? value : null;
+}
+
+function optionalFloatEnv(name: string, min: number, max: number): number | null {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${name} must be a number between ${min} and ${max}, got "${raw}".`);
+  }
+  return value;
 }
 
 function floatEnv(name: string, fallback: number, min: number, max: number): number {
@@ -152,7 +162,12 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
   const stateDir = dirname(stateFile);
   const priceFrom = url.searchParams.get('search[filter_float_price:from]');
   const priceTo = url.searchParams.get('search[filter_float_price:to]');
-  const defaultDistanceKm = urlDistanceKm(url);
+  const urlDistance = urlDistanceKm(url);
+  const distanceKm = optionalFloatEnv('GQL_DISTANCE_KM', 1, 200) ?? urlDistance;
+  // Client-side guard only matters when the server-side radius is off; keep it
+  // loose so it never contradicts OLX's own (wider) notion of distance.
+  const guardDistanceKm =
+    optionalFloatEnv('MAX_DISTANCE_KM', 1, 200) ?? (distanceKm !== null ? Math.max(distanceKm * 2, 30) : 30);
 
   return {
     url,
@@ -177,10 +192,11 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
       ? {
           url: process.env.GQL_URL?.trim() || 'https://production-graphql.olx.ua/graphql',
           categoryId: (process.env.GQL_CATEGORY_ID ?? '101').trim(),
-          regionId: (process.env.GQL_REGION_ID ?? '25').trim(),
+          cityId: (process.env.GQL_CITY_ID ?? '268').trim(),
           priceFrom,
           priceTo,
-          maxDistanceKm: floatEnv('MAX_DISTANCE_KM', defaultDistanceKm, 1, 200),
+          distanceKm,
+          maxDistanceKm: guardDistanceKm,
           maxPages: intEnv('GQL_MAX_PAGES', 4, 1, 10),
         }
       : undefined,
@@ -191,9 +207,10 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
           stateFile: join(stateDir, 'shadow-state.json'),
           intervalMs: intEnv('SHADOW_INTERVAL_MINUTES', 10, 1, 1440) * 60_000,
           maxAgeHours: intEnv('SHADOW_MAX_AGE_HOURS', 48, 1, 720),
-          maxDistanceKm: floatEnv('SHADOW_MAX_DISTANCE_KM', defaultDistanceKm, 1, 200),
+          maxDistanceKm: guardDistanceKm,
           categoryId: (process.env.SHADOW_CATEGORY_ID ?? '101').trim(),
-          regionId: (process.env.SHADOW_REGION_ID ?? '25').trim(),
+          cityId: (process.env.GQL_CITY_ID ?? '268').trim(),
+          distanceKm,
           priceFrom,
           priceTo,
           ssrPages: intEnv('SHADOW_SSR_PAGES', 2, 1, 10),
