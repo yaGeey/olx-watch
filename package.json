@@ -1,0 +1,27 @@
+{
+  "name": "olx-lots-scraper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Scrape OLX.ua listing pages (all lots with full details, no per-listing clicks)",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "scrape": "tsx src/index.ts",
+    "notify": "tsx src/notify.ts",
+    "notify:once": "tsx src/notify.ts --once",
+    "notify:dry": "tsx src/notify.ts --once --dry-run",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "playwright": "1.58.2"
+  },
+  "devDependencies": {
+    "@types/node": "^25.2.3",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

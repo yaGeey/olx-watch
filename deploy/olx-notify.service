@@ -1,0 +1,29 @@
+[Unit]
+Description=OLX.ua watcher -> Telegram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=olx
+Group=olx
+WorkingDirectory=/opt/olx-watch
+EnvironmentFile=/opt/olx-watch/.env
+ExecStart=/usr/bin/node /opt/olx-watch/dist/notify.js
+Restart=always
+RestartSec=15
+# A long-running cycle must not block restart/stop forever.
+TimeoutStopSec=20
+KillSignal=SIGTERM
+# Low-RAM safety net for a 2 GB / 1 slice VPS (Node idles around 50-70 MB).
+MemoryMax=200M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/olx-watch/state
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
