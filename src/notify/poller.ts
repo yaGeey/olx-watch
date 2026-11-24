@@ -130,7 +130,7 @@ async function collectGql(config: WatchConfig): Promise<Collected> {
   const result = await fetchGqlAds(config.gql);
 
   log(
-    `GQL: ${result.ads.length} ads (${result.total} total, ${result.pages}p, ` +
+    `GQL: ${result.ads.length} ads (${result.total} total, ${result.visibleTotal} visible, ${result.pages}p, ` +
       `${result.bytes} B, ${result.ms} ms` +
       `${result.filteredByDistance ? `, ${result.filteredByDistance} beyond ${config.gql.maxDistanceKm} km` : ''}).`,
   );

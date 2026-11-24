@@ -7,3 +7,4 @@ user_data*/
 *.log
 *.tgz
 .cortexkit/
+session-*.md

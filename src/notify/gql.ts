@@ -3,6 +3,15 @@ import type { SsrAd } from '../olx/types.js';
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36';
 
+/**
+ * OLX's `offers` defaults to relevance order, which can bury a brand-new ad
+ * hundreds of rows deep. `created_at:desc` is the only sort key the API
+ * honours (`order`, `sort` and unknown keys are silently ignored). It ranks by
+ * activity (effectively last refresh), so new ads and freshly bumped ads both
+ * surface at the top. Bumped old ads are already in `state.seen`.
+ */
+export const NEWEST_FIRST = 'created_at:desc';
+
 /** Kyiv city centre, used to reproduce OLX's `dist` filter client-side. */
 const KYIV = { lat: 50.4501, lon: 30.5234 };
 
@@ -12,7 +21,11 @@ export interface GqlConfig {
   regionId: string;
   priceFrom: string | null;
   priceTo: string | null;
-  /** Ads farther than this from the city centre are dropped (GraphQL ignores `dist`). */
+  /**
+   * Ads farther than this from the city centre are dropped. GraphQL's `distance`
+   * needs `city_id` and is a soft radius (15 km still returns ads ~25 km away),
+   * so the real limit is enforced client-side.
+   */
   maxDistanceKm: number;
   /** Hard cap on 50-item pages per request. */
   maxPages: number;
@@ -22,7 +35,10 @@ export interface GqlResult {
   ads: SsrAd[];
   ms: number;
   bytes: number;
+  /** `totalCount`; OLX caps it at 1000. */
   total: number;
+  /** `visibleTotalCount`: the real number of matches (can exceed 1000). */
+  visibleTotal: number;
   pages: number;
   /** Ads dropped by the client-side distance filter. */
   filteredByDistance: number;
@@ -93,6 +109,7 @@ interface GqlNode {
 const OFFERS_QUERY = `query OffersQuery($searchParameters: [SearchParameter!]!, $limit: Int!, $offset: Int!) {
   offers(searchParameters: $searchParameters, limit: $limit, offset: $offset) {
     totalCount
+    visibleTotalCount
     nodes {
       __typename
       ... on GoodsOffer {
@@ -239,6 +256,7 @@ export async function fetchGqlAds(config: GqlConfig): Promise<GqlResult> {
   const started = Date.now();
   let bytes = 0;
   let total = 0;
+  let visibleTotal = 0;
   let pages = 0;
   let filteredByDistance = 0;
   const ads = new Map<number, SsrAd>();
@@ -246,6 +264,7 @@ export async function fetchGqlAds(config: GqlConfig): Promise<GqlResult> {
   const searchParameters: Array<{ key: string; value: string }> = [
     { key: 'category_id', value: config.categoryId },
     { key: 'region_id', value: config.regionId },
+    { key: 'sort_by', value: NEWEST_FIRST },
   ];
   if (config.priceFrom) {
     searchParameters.push({ key: 'filter_float_price:from', value: config.priceFrom });
@@ -281,7 +300,13 @@ export async function fetchGqlAds(config: GqlConfig): Promise<GqlResult> {
 
     let json: {
       errors?: Array<{ message?: string }>;
-      data?: { offers?: { totalCount?: number; nodes?: Array<GqlNode | null> } };
+      data?: {
+        offers?: {
+          totalCount?: number;
+          visibleTotalCount?: number;
+          nodes?: Array<GqlNode | null>;
+        };
+      };
     };
     try {
       json = JSON.parse(text);
@@ -294,6 +319,7 @@ export async function fetchGqlAds(config: GqlConfig): Promise<GqlResult> {
 
     const offers = json.data?.offers;
     total = offers?.totalCount ?? total;
+    visibleTotal = offers?.visibleTotalCount ?? visibleTotal;
     const nodes = (offers?.nodes ?? []).filter((node): node is GqlNode => Boolean(node?.id));
     if (nodes.length === 0) break;
 
@@ -319,6 +345,7 @@ export async function fetchGqlAds(config: GqlConfig): Promise<GqlResult> {
     ms: Date.now() - started,
     bytes,
     total,
+    visibleTotal: visibleTotal || total,
     pages,
     filteredByDistance,
   };

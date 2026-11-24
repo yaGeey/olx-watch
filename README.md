@@ -207,9 +207,12 @@ src/
 
 Основний канал — **GraphQL** (`POST https://production-graphql.olx.ua/graphql`, операція `OffersQuery`):
 
-- віддає одразу весь набір пошуку (~88 лотів двома запитами), ~230 КБ і ~1.3 с;
-- свіжий (не має проблеми зі застарілим знімком, яка була в SSR-сторінок із `q`);
-- не вміє `dist` — тому відстань фільтрується на нашій стороні за координатами (`MAX_DISTANCE_KM`).
+- шукає **всю категорію** (`GQL_CATEGORY_ID` + `GQL_REGION_ID`), без текстового `query`: per-query видача OLX може віддавати застарілий знімок, тому точність добирає AI-фільтр (`MATCH_QUERY`);
+- сортує `sort_by=created_at:desc`, тому нові та щойно підняті лоти завжди на початку. Це «активність», а не строгий `createdAt`: підняті старі лоти вже є в `state.seen` і не дають повторних алертів;
+- віддає `totalCount` (OLX ріже на 1000) і `visibleTotalCount` (реальна кількість збігів);
+- `distance` у GraphQL потребує `city_id` і є **м'яким** радіусом (15 км повертає й оголошення за ~25 км), тому відстань усе одно перевіряється на нашій стороні за координатами. Радіус береться з `MAX_DISTANCE_KM`, а якщо він не заданий — з `search[dist]` у `OLX_URL`.
+
+Що OLX реально розуміє в `searchParameters`: `category_id`, `region_id`, `city_id`, `distance` (лише разом із `city_id`), `query` (працює, але ми свідомо не передаємо його — див. вище), `filter_float_price:from`/`:to`, `sort_by`. Ключі `dist`, `order`, `sort` і будь-які невідомі **тихо ігноруються** — саме тому сортування й відстань задаються в коді, а не в env.
 
 Резервні механізми:
 
@@ -231,7 +234,7 @@ SHADOW_COMPARE=true
 - `type: "first"` — перше в кожному каналі, коли ми побачили оголошення (id, заголовок, `createdAt`, `lagMin`, ціна, місто, відстань);
 - `type: "cycle"` — таймінги й обсяги: `ssr.ms`, `gql.ms`, `gql.bytes`, кількості, перетин множин.
 
-Порівнюються тільки оголошення, опубліковані за останні `SHADOW_MAX_AGE_HOURS` (типово 48), щоб старі лоти не давали шуму. GraphQL-результати фільтруються за відстанню `SHADOW_MAX_DISTANCE_KM` від центру Києва, бо GraphQL ігнорує `dist`.
+Порівнюються тільки оголошення, опубліковані за останні `SHADOW_MAX_AGE_HOURS` (типово 48), щоб старі лоти не давали шуму. GraphQL-результати фільтруються за відстанню `SHADOW_MAX_DISTANCE_KM` від центру Києва, бо GraphQL `distance` — м'який радіус, а не точна межа.
 
 Звіт:
 
@@ -337,12 +340,12 @@ journalctl -u olx-notify -f
 | `TELEGRAM_BOT_TOKEN` | токен від @BotFather | обов'язково |
 | `TELEGRAM_CHAT_ID` | ваш chat id | обов'язково |
 | `POLL_INTERVAL_MINUTES` | інтервал опитування | `5` |
-| `MAX_PAGES` | максимум сторінок за цикл | `3` |
-| `MIN_PAGES` | скільки сторінок сканувати перед стопом | `2` |
+| `MAX_PAGES` | максимум SSR-сторінок за цикл | `3` |
+| `MIN_PAGES` | скільки SSR-сторінок сканувати перед стопом | `2` |
 | `ALERT_MAX` | максимум окремих повідомлень за цикл; решта — дайджест | `8` |
 | `MAX_FRESH` | запобіжник на кількість нових за цикл | `200` |
 | `REQUEST_DELAY_MS` | пауза між сторінками | `700` |
-| `BOOTSTRAP_PAGES` | сторінок у тихий baseline | `1` |
+| `BOOTSTRAP_PAGES` | SSR-сторінок у тихий baseline (GQL використовує `GQL_MAX_PAGES`) | `1` |
 | `SILENT_BOOTSTRAP` | не слати нічого на першому запуску | `true` |
 | `STATE_FILE` | файл стану | `state/olx-watch.json` |
 | `GOOGLE_API_KEY` | ключ Gemini (Google AI Studio); вмикає AI-фільтр | — |
@@ -356,13 +359,15 @@ journalctl -u olx-notify -f
 | `ERROR_AFTER_MINUTES` | тихнути, доки збій не триває стільки хвилин | `15` |
 | `ERROR_THROTTLE_MINUTES` | мінімальний інтервал між помилками одного типу | `30` |
 | `GQL_ENABLED` | основне джерело — GraphQL (`false` — тільки SSR) | `true` |
-| `GQL_CATEGORY_ID` | id категорії для GraphQL | `101` |
-| `GQL_REGION_ID` | id регіону для GraphQL (Київська обл. = `25`) | `25` |
-| `MAX_DISTANCE_KM` | клієнтський фільтр відстані від центру міста | `30` |
-| `GQL_MAX_PAGES` | максимум 50-лотових сторінок за цикл | `4` |
+| `GQL_CATEGORY_ID` | id категорії для GraphQL; має відповідати `OLX_URL` | `101` |
+| `GQL_REGION_ID` | id регіону для GraphQL (Київська обл. = `25`); має відповідати `OLX_URL` | `25` |
+| `MAX_DISTANCE_KM` | радіус від центру міста; якщо не заданий — `search[dist]` з URL, інакше `30` | `30` |
+| `GQL_MAX_PAGES` | максимум 50-лотових GQL-сторінок за цикл (не плутати з `MAX_PAGES` для SSR) | `4` |
 | `SSR_SAFETY_MINUTES` | як часто робити повний SSR-скан як страховку | `30` |
 | `SHADOW_COMPARE` | увімкнути тіньове порівняння SSR↔GQL | `false` |
 | `SHADOW_INTERVAL_MINUTES` | як часто запускати тіньовий зонд | `10` |
+
+`sort_by=created_at:desc` для GQL зашитий у код і не налаштовується: OLX ігнорує `order`, `sort` і невідомі ключі, тож помилка в env тихо повернула б релевантність. `MAX_PAGES`, `MIN_PAGES`, `BOOTSTRAP_PAGES` діють лише на SSR.
 
 ## Зміна `.env` (токен, URL, AI, інтервал)
 

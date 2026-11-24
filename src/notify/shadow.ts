@@ -3,8 +3,9 @@ import { dirname } from 'node:path';
 import { fetchListingPage } from '../olx/ssr.js';
 import type { SsrAd } from '../olx/types.js';
 import { log, warn } from '../util.js';
+import { NEWEST_FIRST } from './gql.js';
 
-/** Kyiv city centre, used to reproduce OLX's `dist` filter client-side. */
+/** Kyiv city centre, used to enforce the distance radius client-side. */
 const KYIV = { lat: 50.4501, lon: 30.5234 };
 
 export interface ShadowConfig {
@@ -96,6 +97,7 @@ async function fetchGql(config: ShadowConfig): Promise<{ ads: GqlAd[]; ms: numbe
   const params: Array<{ key: string; value: string }> = [
     { key: 'category_id', value: config.categoryId },
     { key: 'region_id', value: config.regionId },
+    { key: 'sort_by', value: NEWEST_FIRST },
   ];
   if (config.priceFrom) params.push({ key: 'filter_float_price:from', value: config.priceFrom });
   if (config.priceTo) params.push({ key: 'filter_float_price:to', value: config.priceTo });

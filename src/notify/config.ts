@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { normalizeSearchUrl } from '../olx/ssr.js';
 import { warn } from '../util.js';
 import type { AiConfig, AiProvider } from './ai.js';
+import { NEWEST_FIRST } from './gql.js';
 import type { GqlConfig } from './gql.js';
 import type { ShadowConfig } from './shadow.js';
 
@@ -56,7 +57,13 @@ function readUrl(): URL {
   if (!/\.olx\.[a-z.]+$/i.test(url.hostname)) {
     throw new Error(`OLX_URL must point to an OLX domain, got "${url.hostname}".`);
   }
-  return normalizeSearchUrl(url);
+  const normalized = normalizeSearchUrl(url);
+  // The SSR path (fallback + safety scan) must be newest-first too, otherwise it
+  // samples OLX's relevance order and misses fresh ads.
+  if (!normalized.searchParams.get('search[order]')) {
+    normalized.searchParams.set('search[order]', NEWEST_FIRST);
+  }
+  return normalized;
 }
 
 function intEnv(name: string, fallback: number, min: number, max: number): number {
@@ -73,6 +80,12 @@ function boolEnv(name: string, fallback: boolean): boolean {
   const raw = process.env[name];
   if (raw === undefined || raw.trim() === '') return fallback;
   return /^(1|true|yes|on)$/i.test(raw.trim());
+}
+
+/** `search[dist]` from the URL, used as the default radius when no env override is set. */
+function urlDistanceKm(url: URL): number {
+  const value = Number(url.searchParams.get('search[dist]'));
+  return Number.isFinite(value) && value >= 1 && value <= 200 ? value : 30;
 }
 
 function floatEnv(name: string, fallback: number, min: number, max: number): number {
@@ -139,6 +152,7 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
   const stateDir = dirname(stateFile);
   const priceFrom = url.searchParams.get('search[filter_float_price:from]');
   const priceTo = url.searchParams.get('search[filter_float_price:to]');
+  const defaultDistanceKm = urlDistanceKm(url);
 
   return {
     url,
@@ -166,7 +180,7 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
           regionId: (process.env.GQL_REGION_ID ?? '25').trim(),
           priceFrom,
           priceTo,
-          maxDistanceKm: floatEnv('MAX_DISTANCE_KM', 30, 1, 200),
+          maxDistanceKm: floatEnv('MAX_DISTANCE_KM', defaultDistanceKm, 1, 200),
           maxPages: intEnv('GQL_MAX_PAGES', 4, 1, 10),
         }
       : undefined,
@@ -177,7 +191,7 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
           stateFile: join(stateDir, 'shadow-state.json'),
           intervalMs: intEnv('SHADOW_INTERVAL_MINUTES', 10, 1, 1440) * 60_000,
           maxAgeHours: intEnv('SHADOW_MAX_AGE_HOURS', 48, 1, 720),
-          maxDistanceKm: floatEnv('SHADOW_MAX_DISTANCE_KM', 30, 1, 200),
+          maxDistanceKm: floatEnv('SHADOW_MAX_DISTANCE_KM', defaultDistanceKm, 1, 200),
           categoryId: (process.env.SHADOW_CATEGORY_ID ?? '101').trim(),
           regionId: (process.env.SHADOW_REGION_ID ?? '25').trim(),
           priceFrom,
