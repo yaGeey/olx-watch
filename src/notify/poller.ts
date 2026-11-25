@@ -215,6 +215,17 @@ export async function runCycle(
     .sort((a, b) => new Date(b.createdTime ?? 0).getTime() - new Date(a.createdTime ?? 0).getTime())
     .slice(0, config.maxFresh);
 
+  // Visibility lag: publication → first time we saw it. The gap is OLX's
+  // indexing delay plus at most one poll interval of ours.
+  for (const ad of fresh) {
+    const created = ad.createdTime ? new Date(ad.createdTime).getTime() : Number.NaN;
+    const lag = Number.isNaN(created) ? null : Math.round((Date.now() - created) / 60_000);
+    log(
+      `New #${ad.id}${lag !== null ? ` · ${lag} min after publication` : ''}: ` +
+        truncate(ad.title ?? '', 60),
+    );
+  }
+
   if (fresh.length === 0) {
     await saveState(config.stateFile, state);
     return {
