@@ -23,7 +23,10 @@ Environment (.env next to the process):
   OLX_URL_FILE            …or a file containing the URL
   TELEGRAM_BOT_TOKEN      Token from @BotFather (required)
   TELEGRAM_CHAT_ID        Your chat id (required)
-  POLL_INTERVAL_MINUTES   Poll interval, default 5
+  POLL_INTERVAL_SECONDS   Fast-lane poll interval, default 30 (or POLL_INTERVAL_MINUTES)
+  FAST_LANE_ENABLED       true|false, default true
+  FULL_SCAN_MINUTES       Full GQL/SSR safety scan interval, default 15
+  REST_ENABLED            true|false, REST fast lane via curl, default true
   MAX_PAGES               Pages per cycle when catching up, default 3
   MIN_PAGES               Always scan this many pages before stopping, default 2
   ALERT_MAX               Max separate messages per cycle, default 8
@@ -58,12 +61,18 @@ function parseFlags(argv: string[]): Flags {
   };
 }
 
+function formatInterval(ms: number): string {
+  return ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`;
+}
+
 function describe(config: WatchConfig): string {
-  const minutes = Math.round(config.intervalMs / 60_000);
   return [
     `search: ${config.url.toString()}`,
-    `interval: ${minutes} min`,
+    `interval: ${formatInterval(config.intervalMs)}`,
     `pages/cycle: ${config.maxPages}`,
+    config.fast
+      ? `fast: ${[config.gql ? 'gql' : null, config.fast.rest.enabled ? 'rest' : null].filter(Boolean).join('+') || 'none'}, full scan every ${formatInterval(config.fast.fullScanMs)}`
+      : 'fast: off',
     config.ai
       ? `ai: ${config.ai.provider}/${config.ai.model}, threshold ${config.ai.threshold}, query "${config.ai.query}"`
       : 'ai: off (set GOOGLE_API_KEY and MATCH_QUERY)',
@@ -141,6 +150,10 @@ async function main(): Promise<void> {
   const safetyEvery = config.gql
     ? Math.max(1, Math.round(config.ssrSafetyMs / Math.max(1, config.intervalMs)))
     : 0;
+  /** Every Nth cycle use the full GQL/SSR scan instead of the fast lane. */
+  const fullEvery = config.fast?.enabled
+    ? Math.max(1, Math.round(config.fast.fullScanMs / Math.max(1, config.intervalMs)))
+    : 1;
 
   /** setTimeout that can be cut short by a signal, so restart doesn't wait 2 minutes. */
   const waitNextCycle = (ms: number): Promise<void> =>
@@ -170,8 +183,10 @@ async function main(): Promise<void> {
     cycleIndex += 1;
     // First cycle and every `safetyEvery`-th one: full SSR scan.
     const forceSsr = safetyEvery > 0 && cycleIndex > 1 && cycleIndex % safetyEvery === 0;
+    const mode: 'fast' | 'full' =
+      forceSsr || cycleIndex === 1 || cycleIndex % fullEvery === 0 ? 'full' : 'fast';
     try {
-      const result = await runCycle(config, state, { forceSsr });
+      const result = await runCycle(config, state, { forceSsr, mode });
       const seconds = ((Date.now() - started) / 1000).toFixed(1);
       const rss = Math.round(process.memoryUsage().rss / 1024 / 1024);
       log(

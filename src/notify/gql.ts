@@ -259,7 +259,17 @@ function toSsrAd(node: GqlNode): SsrAd {
   };
 }
 
-export async function fetchGqlAds(config: GqlConfig): Promise<GqlResult> {
+export interface GqlFetchOptions {
+  /** OLX cursor that puts ads newer than this id first. Used by the fast lane. */
+  lastSeenId?: number;
+  /** Override the configured page cap (the fast lane fetches one page). */
+  maxPages?: number;
+}
+
+export async function fetchGqlAds(
+  config: GqlConfig,
+  options: GqlFetchOptions = {},
+): Promise<GqlResult> {
   const started = Date.now();
   let bytes = 0;
   let total = 0;
@@ -282,8 +292,12 @@ export async function fetchGqlAds(config: GqlConfig): Promise<GqlResult> {
   if (config.priceTo) {
     searchParameters.push({ key: 'filter_float_price:to', value: config.priceTo });
   }
+  if (options.lastSeenId !== undefined && Number.isFinite(options.lastSeenId) && options.lastSeenId > 0) {
+    searchParameters.push({ key: 'last_seen_id', value: String(Math.floor(options.lastSeenId)) });
+  }
 
-  for (let page = 0; page < config.maxPages; page++) {
+  const pageLimit = options.maxPages ?? config.maxPages;
+  for (let page = 0; page < pageLimit; page++) {
     const offset = page * 50;
     const response = await fetch(config.url, {
       method: 'POST',

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { normalizeSearchUrl } from '../olx/ssr.js';
 import { warn } from '../util.js';
 import type { AiConfig, AiProvider } from './ai.js';
+import type { FastConfig } from './fast.js';
 import { NEWEST_FIRST } from './gql.js';
 import type { GqlConfig } from './gql.js';
 import type { ShadowConfig } from './shadow.js';
@@ -41,6 +42,8 @@ export interface WatchConfig {
   errorStateFile: string;
   /** Primary listing source (undefined = SSR only). */
   gql?: GqlConfig;
+  /** 30-second GQL+REST fast lane with a periodic full-scan safety net. */
+  fast?: FastConfig;
   /** Force a full SSR scan this often, as a safety net for GraphQL gaps. */
   ssrSafetyMs: number;
   /** Shadow SSR-vs-GraphQL comparison (undefined = disabled). */
@@ -173,7 +176,9 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
     url,
     token,
     chatId,
-    intervalMs: intEnv('POLL_INTERVAL_MINUTES', 5, 1, 1440) * 60_000,
+    intervalMs: process.env.POLL_INTERVAL_SECONDS?.trim()
+      ? intEnv('POLL_INTERVAL_SECONDS', 30, 5, 3600) * 1000
+      : intEnv('POLL_INTERVAL_MINUTES', 5, 1, 1440) * 60_000,
     maxPages: intEnv('MAX_PAGES', 3, 1, 20),
     minPages: intEnv('MIN_PAGES', 2, 1, 20),
     alertMax: intEnv('ALERT_MAX', 8, 1, 50),
@@ -198,6 +203,24 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
           distanceKm,
           maxDistanceKm: guardDistanceKm,
           maxPages: intEnv('GQL_MAX_PAGES', 4, 1, 10),
+        }
+      : undefined,
+    fast: boolEnv('FAST_LANE_ENABLED', true)
+      ? {
+          enabled: true,
+          fullScanMs: intEnv('FULL_SCAN_MINUTES', 15, 1, 1440) * 60_000,
+          logFile: process.env.CYCLE_LOG_FILE?.trim() || join(stateDir, 'cycles.jsonl'),
+          rest: {
+            enabled: boolEnv('REST_ENABLED', true),
+            curlBin: process.env.CURL_BIN?.trim() || (process.platform === 'win32' ? 'curl.exe' : 'curl'),
+            url: process.env.REST_URL?.trim() || 'https://www.olx.ua/api/v1/offers',
+            categoryId: (process.env.GQL_CATEGORY_ID ?? '101').trim(),
+            cityId: (process.env.GQL_CITY_ID ?? '268').trim(),
+            distanceKm,
+            priceFrom,
+            priceTo,
+            limit: intEnv('REST_LIMIT', 50, 1, 50),
+          },
         }
       : undefined,
     ssrSafetyMs: intEnv('SSR_SAFETY_MINUTES', 30, 1, 1440) * 60_000,

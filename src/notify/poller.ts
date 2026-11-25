@@ -1,3 +1,5 @@
+import { appendFile, mkdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { fetchListingPage } from '../olx/ssr.js';
 import { normalizeSsrAd } from '../olx/normalize-ssr.js';
 import type { Lot } from '../olx/normalize.js';
@@ -7,6 +9,7 @@ import type { WatchConfig } from './config.js';
 import { saveState, type WatcherState } from './state.js';
 import { escapeHtml, sendMessage } from './telegram.js';
 import { classifyAds } from './ai.js';
+import { fetchFast, type FastChannelStats, type FastResult } from './fast.js';
 import { fetchGqlAds } from './gql.js';
 
 export interface CycleResult {
@@ -19,12 +22,18 @@ export interface CycleResult {
   aiError?: string;
   /** Set when GraphQL failed and the cycle fell back to SSR. */
   gqlError?: string;
-  source: 'gql' | 'ssr';
+  source: 'fast' | 'gql' | 'ssr';
+  /** Per-channel stats when the cycle used the fast lane. */
+  channels?: FastChannelStats[];
+  /** Ads returned by the fast lane before the seen filter. */
+  merged?: number;
 }
 
 export interface CycleOptions {
   /** Skip GraphQL for this cycle (periodic SSR safety scan). */
   forceSsr?: boolean;
+  /** `fast` uses GQL+REST with `last_seen_id`; `full` is the safety scan. */
+  mode?: 'fast' | 'full';
 }
 
 function priceText(lot: Lot): string {
@@ -71,8 +80,11 @@ function formatLot(ad: SsrAd): string {
   if (lot.seller.name) {
     lines.push(`👤 ${escapeHtml(lot.seller.name)}${lot.business ? ' · магазин' : ''}`);
   }
-  const posted = postedText(lot.postedAt);
-  if (posted) lines.push(`🕒 ${posted}`);
+  // `postedAt` is the draft creation time; `refreshedAt` is what OLX shows as
+  // the publication time. Prefer the latter so the alert and the lag metric
+  // describe the same event.
+  const published = postedText(lot.refreshedAt ?? lot.postedAt);
+  if (published) lines.push(`🕒 ${published}`);
   if (lot.contact.phone) {
     const phone = lot.contact.phone.trim();
     lines.push(`📞 <a href="tel:${escapeHtml(phone.replace(/[^\d+]/g, ''))}">${escapeHtml(phone)}</a>`);
@@ -97,11 +109,15 @@ function formatDigest(ads: SsrAd[], searchUrl: string, total: number): string {
 interface Collected {
   ads: SsrAd[];
   scannedPages: number;
-  source: 'gql' | 'ssr';
+  source: 'fast' | 'gql' | 'ssr';
   gqlError?: string;
+  bytes?: number;
+  ms?: number;
+  fast?: FastResult;
 }
 
 async function collectSsr(config: WatchConfig, known: Set<number>): Promise<Collected> {
+  const started = Date.now();
   const ads = new Map<number, SsrAd>();
   let scannedPages = 0;
 
@@ -122,7 +138,7 @@ async function collectSsr(config: WatchConfig, known: Set<number>): Promise<Coll
     await sleep(config.requestDelayMs);
   }
 
-  return { ads: [...ads.values()], scannedPages, source: 'ssr' };
+  return { ads: [...ads.values()], scannedPages, source: 'ssr', ms: Date.now() - started };
 }
 
 async function collectGql(config: WatchConfig): Promise<Collected> {
@@ -139,6 +155,8 @@ async function collectGql(config: WatchConfig): Promise<Collected> {
     ads: result.ads,
     scannedPages: result.pages,
     source: 'gql',
+    bytes: result.bytes,
+    ms: result.ms,
   };
 }
 
@@ -161,20 +179,48 @@ async function collect(
   return collectSsr(config, known);
 }
 
+function publicationMs(ad: SsrAd): number {
+  const iso = ad.lastRefreshTime ?? ad.createdTime;
+  if (!iso) return 0;
+  const ms = new Date(iso).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function publicationLag(ad: SsrAd): { refresh: number | null; created: number | null } {
+  const now = Date.now();
+  const refreshMs = ad.lastRefreshTime ? new Date(ad.lastRefreshTime).getTime() : Number.NaN;
+  const createdMs = ad.createdTime ? new Date(ad.createdTime).getTime() : Number.NaN;
+  return {
+    refresh: Number.isNaN(refreshMs) ? null : Math.round((now - refreshMs) / 60_000),
+    created: Number.isNaN(createdMs) ? null : Math.round((now - createdMs) / 60_000),
+  };
+}
+
+async function appendCycleLog(path: string, row: Record<string, unknown>): Promise<void> {
+  try {
+    await mkdir(dirname(path), { recursive: true });
+    await appendFile(path, JSON.stringify(row) + '\n', 'utf8');
+  } catch (error) {
+    warn(`Cannot append cycle log: ${(error as Error).message}`);
+  }
+}
+
 /**
  * One polling cycle.
  *
  * "New" means an id that was never seen in this search (persisted `seen` set).
- * The primary source is OLX's GraphQL gateway (fresh, ~55 KB); SSR is the
- * fallback and the periodic safety net.
+ * The fast lane polls GQL+REST with `last_seen_id`; a full GQL/SSR scan runs
+ * periodically as a safety net for drafts published with an older id.
  */
 export async function runCycle(
   config: WatchConfig,
   state: WatcherState,
   options: CycleOptions = {},
 ): Promise<CycleResult> {
+  const cycleStarted = Date.now();
   const known = new Set(state.seen);
   const telegram = { token: config.token, chatId: config.chatId, dryRun: config.dryRun };
+  const watermarkBefore = state.watermark;
 
   if (!state.bootstrapped) {
     const collected = await collect(config, options.forceSsr ?? false, known);
@@ -209,25 +255,97 @@ export async function runCycle(
     };
   }
 
-  const collected = await collect(config, options.forceSsr ?? false, known);
+  let collected: Collected;
+  let fastError: string | null = null;
+  if (options.mode === 'fast' && config.fast?.enabled) {
+    const cursor = state.seen.reduce((max, id) => Math.max(max, id), state.watermark);
+    try {
+      const fast = await fetchFast(config, cursor);
+      collected = { ads: fast.ads, scannedPages: 1, source: 'fast', fast };
+      for (const channel of fast.channels) {
+        if (!channel.ok) warn(`Fast ${channel.channel} failed: ${channel.error ?? 'unknown error'}`);
+      }
+      log(
+        `FAST: ${fast.channels
+          .map((channel) =>
+            channel.ok
+              ? `${channel.channel} ${channel.count} ads / ${channel.bytes} B / ${channel.ms} ms`
+              : `${channel.channel} failed`,
+          )
+          .join(' | ')}; merged ${fast.merged}.`,
+      );
+    } catch (error) {
+      fastError = (error as Error).message;
+      warn(`Fast lane failed (${fastError}) — full scan fallback.`);
+      collected = await collect(config, options.forceSsr ?? false, known);
+    }
+  } else {
+    collected = await collect(config, options.forceSsr ?? false, known);
+  }
+
   const fresh = collected.ads
     .filter((ad) => !known.has(ad.id))
-    .sort((a, b) => new Date(b.createdTime ?? 0).getTime() - new Date(a.createdTime ?? 0).getTime())
+    .sort((a, b) => publicationMs(b) - publicationMs(a))
     .slice(0, config.maxFresh);
 
-  // Visibility lag: publication → first time we saw it. The gap is OLX's
-  // indexing delay plus at most one poll interval of ours.
+  const newDetails = fresh.map((ad) => {
+    const lag = publicationLag(ad);
+    return {
+      id: ad.id,
+      title: truncate(ad.title ?? '', 120),
+      url: ad.url,
+      createdAt: ad.createdTime ?? null,
+      lastRefreshTime: ad.lastRefreshTime ?? null,
+      lagFromRefreshMin: lag.refresh,
+      lagFromCreatedMin: lag.created,
+      sources: collected.fast?.sources.get(ad.id) ?? [collected.source],
+      price: ad.price?.displayValue ?? null,
+      city: ad.location?.cityName ?? null,
+    };
+  });
+
+  // Visibility lag: publication (lastRefreshTime) -> first time we saw it.
   for (const ad of fresh) {
-    const created = ad.createdTime ? new Date(ad.createdTime).getTime() : Number.NaN;
-    const lag = Number.isNaN(created) ? null : Math.round((Date.now() - created) / 60_000);
-    log(
-      `New #${ad.id}${lag !== null ? ` · ${lag} min after publication` : ''}: ` +
-        truncate(ad.title ?? '', 60),
-    );
+    const lag = publicationLag(ad);
+    const main =
+      lag.refresh !== null
+        ? `${lag.refresh} min after publication`
+        : lag.created !== null
+          ? `${lag.created} min after creation`
+          : 'publication time unknown';
+    const extra =
+      lag.refresh !== null && lag.created !== null && lag.created !== lag.refresh
+        ? ` (${lag.created} min after creation)`
+        : '';
+    log(`New #${ad.id} · ${main}${extra}: ${truncate(ad.title ?? '', 60)}`);
   }
+
+  const baseLog = {
+    type: 'cycle',
+    ts: new Date().toISOString(),
+    mode: collected.source === 'fast' ? 'fast' : 'full',
+    source: collected.source,
+    durationMs: Date.now() - cycleStarted,
+    watermarkBefore,
+    channels: collected.fast?.channels ?? null,
+    merged: collected.fast?.merged ?? collected.ads.length,
+    fresh: fresh.length,
+    fastError,
+    new: newDetails,
+  };
+  const logCycle = async (extra: Record<string, unknown>): Promise<void> => {
+    if (!config.fast?.logFile) return;
+    await appendCycleLog(config.fast.logFile, {
+      ...baseLog,
+      ...extra,
+      watermarkAfter: state.watermark,
+      seen: state.seen.length,
+    });
+  };
 
   if (fresh.length === 0) {
     await saveState(config.stateFile, state);
+    await logCycle({ sent: 0, filteredOut: 0, aiError: null, gqlError: collected.gqlError ?? null });
     return {
       newAds: 0,
       sent: 0,
@@ -236,6 +354,8 @@ export async function runCycle(
       bootstrapped: false,
       source: collected.source,
       gqlError: collected.gqlError,
+      channels: collected.fast?.channels,
+      merged: collected.fast?.merged,
     };
   }
 
@@ -276,6 +396,12 @@ export async function runCycle(
   if (candidates.length === 0) {
     state.seen.push(...fresh.map((ad) => ad.id));
     await saveState(config.stateFile, state);
+    await logCycle({
+      sent: 0,
+      filteredOut,
+      aiError: aiError ?? null,
+      gqlError: collected.gqlError ?? null,
+    });
     return {
       newAds: fresh.length,
       sent: 0,
@@ -285,11 +411,13 @@ export async function runCycle(
       source: collected.source,
       aiError,
       gqlError: collected.gqlError,
+      channels: collected.fast?.channels,
+      merged: collected.fast?.merged,
     };
   }
 
   // Alert oldest-first so the chat reads chronologically.
-  candidates.sort((a, b) => new Date(a.createdTime ?? 0).getTime() - new Date(b.createdTime ?? 0).getTime());
+  candidates.sort((a, b) => publicationMs(a) - publicationMs(b));
 
   let sent = 0;
   try {
@@ -311,6 +439,12 @@ export async function runCycle(
 
   state.seen.push(...fresh.map((ad) => ad.id));
   await saveState(config.stateFile, state);
+  await logCycle({
+    sent,
+    filteredOut,
+    aiError: aiError ?? null,
+    gqlError: collected.gqlError ?? null,
+  });
 
   return {
     newAds: fresh.length,
@@ -321,5 +455,7 @@ export async function runCycle(
     source: collected.source,
     aiError,
     gqlError: collected.gqlError,
+    channels: collected.fast?.channels,
+    merged: collected.fast?.merged,
   };
 }

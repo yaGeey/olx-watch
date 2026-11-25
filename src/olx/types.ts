@@ -229,6 +229,8 @@ export interface RawOffersResponse {
     total_elements?: number;
     visible_total_count?: number;
     search_id?: string;
+    /** Positions in `data` that OLX marks as new for `last_seen_id`. */
+    new?: number[] | null;
     promoted?: unknown[];
     source?: unknown;
     adverts?: unknown;

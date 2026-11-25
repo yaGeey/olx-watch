@@ -201,14 +201,16 @@ src/
 
 # Сервіс сповіщень у Telegram (VPS)
 
-Окремий режим: раз на хвилину перевіряє збережений пошук OLX і надсилає в Telegram **лише нові** оголошення.
+Окремий режим: раз на 30 секунд перевіряє збережений пошук OLX і надсилає в Telegram **лише нові** оголошення.
 
 ## Джерела даних
 
 Основний канал — **GraphQL** (`POST https://production-graphql.olx.ua/graphql`, операція `OffersQuery`):
 
 - шукає **всю категорію** (`GQL_CATEGORY_ID` + `GQL_CITY_ID`), без текстового `query`: per-query видача OLX може віддавати застарілий знімок, тому точність добирає AI-фільтр (`MATCH_QUERY`);
-- сортує `sort_by=created_at:desc`, тому нові та щойно підняті лоти завжди на початку. Це «активність», а не строгий `createdAt`: підняті старі лоти вже є в `state.seen` і не дають повторних алертів;
+- **fast lane** кожні 30 с робить два паралельні запити — production GraphQL і REST `/api/v1/offers` — з `last_seen_id` (курсор на максимальний уже бачений id). Це піднімає нові оголошення нагору незалежно від дати створення чернетки;
+- повний скан GQL/SSR раз на `FULL_SCAN_MINUTES` (типово 15) ловить чернетки, які створили до курсора, а опублікували пізніше. `last_seen_id` — це id-курсор, а не час публікації, тому без повного скану такі лоти можна пропустити;
+- сортує `sort_by=created_at:desc`; підняті старі лоти вже є в `state.seen` і не дають повторних алертів;
 - віддає `totalCount` (OLX ріже на 1000) і `visibleTotalCount` (реальна кількість збігів);
 - `distance` у GraphQL потребує `city_id` і є **м'яким** радіусом (15 км повертає й оголошення за ~25 км), тому відстань усе одно перевіряється на нашій стороні за координатами. Радіус береться з `MAX_DISTANCE_KM`, а якщо він не заданий — з `search[dist]` у `OLX_URL`.
 
@@ -258,6 +260,17 @@ node scripts/shadow-report.mjs
 
 Стоп-умова: сторінка, де **немає жодного** нового id (але не раніше ніж після `MIN_PAGES` сторінок). Це і є «стоп на першому відомому» на практиці.
 
+## Логи для аналізу
+
+`state/cycles.jsonl` — один JSON-рядок на цикл. Для fast-циклу там є:
+
+- `mode` (`fast`/`full`), `source`, `durationMs`, `watermarkBefore`/`watermarkAfter`;
+- `channels`: для GQL і REST — `ok`, `ms`, `bytes`, `count`, `newIndices` і текст помилки, якщо канал упав;
+- `merged`, `fresh`, `new[]` з `createdAt`, `lastRefreshTime`, `lagFromRefreshMin`, `lagFromCreatedMin`, `sources` (які канали бачили лот), ціною й містом;
+- `sent`, `filteredOut`, `aiError`, `gqlError`.
+
+Це дозволяє порахувати реальний лаг від `lastRefreshTime`, порівняти GQL/REST по байтах і швидкості та побачити, який канал першим приніс лот. Журнал systemd (`journalctl -u olx-notify`) дублює ключові рядки `FAST:` і `New #...`.
+
 ## Швидкий старт (локально, без Telegram)
 
 ```powershell
@@ -267,7 +280,7 @@ $env:OLX_URL='https://www.olx.ua/uk/.../q-playstation-5/?currency=UAH&search%5Bf
 $env:STATE_FILE='state/olx-watch.json'
 pnpm notify:dry        # один цикл, повідомлення друкуються в консоль
 pnpm notify:once       # один цикл з реальною відправкою
-pnpm notify            # демон, цикл кожні 5 хвилин
+pnpm notify            # демон, fast-цикл кожні 30 секунд
 ```
 
 Перший запуск — **тихий baseline**: скрапер запам'ятовує поточні id і нічого не шле. Далі — тільки новинки.
@@ -280,7 +293,10 @@ pnpm notify            # демон, цикл кожні 5 хвилин
 TELEGRAM_BOT_TOKEN=123456789:AA...        # від @BotFather
 TELEGRAM_CHAT_ID=123456789                # ваш особистий chat id
 OLX_URL=https://www.olx.ua/uk/.../q-playstation-5/?currency=UAH&search%5Bfilter_float_price%3Afrom%5D=15000&search%5Bfilter_float_price%3Ato%5D=30000
-POLL_INTERVAL_MINUTES=5
+POLL_INTERVAL_SECONDS=30
+FAST_LANE_ENABLED=true
+FULL_SCAN_MINUTES=15
+REST_ENABLED=true
 ```
 
 Шаблон — `.env.example`. Файл у `.gitignore`, тому токен у git не потрапить.
@@ -339,7 +355,14 @@ journalctl -u olx-notify -f
 | `OLX_URL_FILE` | …або файл з URL | — |
 | `TELEGRAM_BOT_TOKEN` | токен від @BotFather | обов'язково |
 | `TELEGRAM_CHAT_ID` | ваш chat id | обов'язково |
-| `POLL_INTERVAL_MINUTES` | інтервал опитування | `5` |
+| `POLL_INTERVAL_SECONDS` | інтервал fast lane; має приоритет над `POLL_INTERVAL_MINUTES` | `30` |
+| `POLL_INTERVAL_MINUTES` | legacy-інтервал, якщо `POLL_INTERVAL_SECONDS` не заданий | `5` |
+| `FAST_LANE_ENABLED` | GQL+REST fast lane з `last_seen_id` | `true` |
+| `FULL_SCAN_MINUTES` | повний GQL/SSR скан як страховка від пізніх чернеток | `15` |
+| `REST_ENABLED` | REST-канал через системний `curl` | `true` |
+| `REST_LIMIT` | оголошень на REST-запит (1–50) | `50` |
+| `CURL_BIN` | шлях до curl | `curl` (Linux), `curl.exe` (Windows) |
+| `CYCLE_LOG_FILE` | JSONL-лог циклів | `state/cycles.jsonl` |
 | `MAX_PAGES` | максимум SSR-сторінок за цикл | `3` |
 | `MIN_PAGES` | скільки SSR-сторінок сканувати перед стопом | `2` |
 | `ALERT_MAX` | максимум окремих повідомлень за цикл; решта — дайджест | `8` |
@@ -395,7 +418,7 @@ journalctl -u olx-notify -n 15 --no-pager # перевірити, що підх�
 - `systemctl restart` достатньо для `.env`. `sudo systemctl daemon-reload` потрібен **лише** якщо змінювали сам файл `olx-notify.service` (юніт).
 - Якщо змінили `OLX_URL`, стан автоматично скидається: перший цикл буде тихим baseline (без повідомлень).
 - Якщо `ai:` у лозі показує `off` — не задані `GOOGLE_API_KEY` або `MATCH_QUERY`.
-- Після рестарту перший цикл виконується одразу, далі — кожні `POLL_INTERVAL_MINUTES`.
+- Після рестарту перший цикл виконується одразу (повний скан), далі — кожні `POLL_INTERVAL_SECONDS` (або legacy `POLL_INTERVAL_MINUTES`).
 
 ## AI-фільтр релевантності
 
@@ -496,14 +519,14 @@ AI-фільтр недоступний, надіслано всі нові ло�
 
 | Параметр | Наш сервіс |
 | --- | --- |
-| Трафік за цикл | ~0.45 МБ × 1–2 сторінки ≈ **0.45–0.9 МБ** |
-| Трафік на добу (5 хв) | ~130–260 МБ |
-| Трафік на місяць | **~4–8 ГБ** (0.2–0.4% від 2 ТБ) |
+| Трафік за fast-цикл (30 с) | GQL ~0.12 МБ + REST ~0.1–0.45 МБ ≈ **0.2–0.6 МБ** |
+| Трафік на добу (30 с) | **~0.6–1.7 ГБ** |
+| Трафік на місяць | **~18–50 ГБ** (1–2.5% від 2 ТБ) |
 | RAM | Node ~50–70 МБ (юніт обмежує 200 МБ) |
 | CPU | кілька секунд на цикл, idle решту часу |
 | Диск | код + стан < 100 МБ |
 
-Тобто ліміт у 2 ТБ не є обмеженням навіть близько: навіть якщо виставити `MAX_PAGES=3` і сканувати їх щоцикла, це ~12 ГБ/міс. Оптимально тримати `MIN_PAGES=2`, `MAX_PAGES=3`.
+Тобто ліміт у 2 ТБ не є обмеженням навіть близько: навіть із fast lane це ~18–50 ГБ/міс (1–2.5% від 2 ТБ). Якщо трафік критичний — `REST_ENABLED=false` прибирає найважчу частину, залишаючи GQL fast lane.
 
 ## Нюанси
 
