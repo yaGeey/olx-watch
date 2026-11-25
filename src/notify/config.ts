@@ -208,7 +208,7 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
     fast: boolEnv('FAST_LANE_ENABLED', true)
       ? {
           enabled: true,
-          fullScanMs: intEnv('FULL_SCAN_MINUTES', 15, 1, 1440) * 60_000,
+          fullScanMs: intEnv('FULL_SCAN_MINUTES', 2, 1, 1440) * 60_000,
           logFile: process.env.CYCLE_LOG_FILE?.trim() || join(stateDir, 'cycles.jsonl'),
           rest: {
             enabled: boolEnv('REST_ENABLED', true),

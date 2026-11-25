@@ -178,7 +178,7 @@ pnpm scrape --url-file output\url.txt --browser   # якщо HTTP-шлях за�
 - **Трафік:** ~3.3 МБ HTML на сторінку (≈40 оголошень + промо). Для великих вибірок краще `--browser`, там ~0.4 МБ на 50 лотів.
 - **HTML-шлях залежить від SSR-контракту OLX.** Якщо `__PRERENDERED_STATE__` зникне — скрапер явно про це скаже; тоді використовуйте `--browser`.
 - **CloudFront може віддати 403** при частих запитах. Скрапер робить 2 ретраї з бекофом; далі — збільште `--delay` або перейдіть на `--browser`.
-- **Поважайте ресурс:** 5–15 хв між повними прогонами більш ніж достатньо; це особистий інструмент, не публічний агрегатор.
+- **Поважайте ресурс:** для ручних повних прогонів CLI 5–15 хв більш ніж достатньо; сервіс сповіщень має власний `FULL_SCAN_MINUTES`.
 
 ## Структура проєкту
 
@@ -209,7 +209,7 @@ src/
 
 - шукає **всю категорію** (`GQL_CATEGORY_ID` + `GQL_CITY_ID`), без текстового `query`: per-query видача OLX може віддавати застарілий знімок, тому точність добирає AI-фільтр (`MATCH_QUERY`);
 - **fast lane** кожні 30 с робить два паралельні запити — production GraphQL і REST `/api/v1/offers` — з `last_seen_id` (курсор на максимальний уже бачений id). Це піднімає нові оголошення нагору незалежно від дати створення чернетки;
-- повний скан GQL/SSR раз на `FULL_SCAN_MINUTES` (типово 15) ловить чернетки, які створили до курсора, а опублікували пізніше. `last_seen_id` — це id-курсор, а не час публікації, тому без повного скану такі лоти можна пропустити;
+- повний скан GQL/SSR раз на `FULL_SCAN_MINUTES` (зараз 2 хв) ловить чернетки, які створили до курсора, а опублікували пізніше. `last_seen_id` — це id-курсор, а не час публікації, тому без повного скану такі лоти можна пропустити;
 - сортує `sort_by=created_at:desc`; підняті старі лоти вже є в `state.seen` і не дають повторних алертів;
 - віддає `totalCount` (OLX ріже на 1000) і `visibleTotalCount` (реальна кількість збігів);
 - `distance` у GraphQL потребує `city_id` і є **м'яким** радіусом (15 км повертає й оголошення за ~25 км), тому відстань усе одно перевіряється на нашій стороні за координатами. Радіус береться з `MAX_DISTANCE_KM`, а якщо він не заданий — з `search[dist]` у `OLX_URL`.
@@ -295,7 +295,7 @@ TELEGRAM_CHAT_ID=123456789                # ваш особистий chat id
 OLX_URL=https://www.olx.ua/uk/.../q-playstation-5/?currency=UAH&search%5Bfilter_float_price%3Afrom%5D=15000&search%5Bfilter_float_price%3Ato%5D=30000
 POLL_INTERVAL_SECONDS=30
 FAST_LANE_ENABLED=true
-FULL_SCAN_MINUTES=15
+FULL_SCAN_MINUTES=2
 REST_ENABLED=true
 ```
 
@@ -358,7 +358,7 @@ journalctl -u olx-notify -f
 | `POLL_INTERVAL_SECONDS` | інтервал fast lane; має приоритет над `POLL_INTERVAL_MINUTES` | `30` |
 | `POLL_INTERVAL_MINUTES` | legacy-інтервал, якщо `POLL_INTERVAL_SECONDS` не заданий | `5` |
 | `FAST_LANE_ENABLED` | GQL+REST fast lane з `last_seen_id` | `true` |
-| `FULL_SCAN_MINUTES` | повний GQL/SSR скан як страховка від пізніх чернеток | `15` |
+| `FULL_SCAN_MINUTES` | повний GQL/SSR скан як страховка від пізніх чернеток | `2` |
 | `REST_ENABLED` | REST-канал через системний `curl` | `true` |
 | `REST_LIMIT` | оголошень на REST-запит (1–50) | `50` |
 | `CURL_BIN` | шлях до curl | `curl` (Linux), `curl.exe` (Windows) |

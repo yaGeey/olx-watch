@@ -25,7 +25,7 @@ Environment (.env next to the process):
   TELEGRAM_CHAT_ID        Your chat id (required)
   POLL_INTERVAL_SECONDS   Fast-lane poll interval, default 30 (or POLL_INTERVAL_MINUTES)
   FAST_LANE_ENABLED       true|false, default true
-  FULL_SCAN_MINUTES       Full GQL/SSR safety scan interval, default 15
+  FULL_SCAN_MINUTES       Full GQL/SSR safety scan interval, default 2
   REST_ENABLED            true|false, REST fast lane via curl, default true
   MAX_PAGES               Pages per cycle when catching up, default 3
   MIN_PAGES               Always scan this many pages before stopping, default 2
