@@ -167,10 +167,10 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
   const priceTo = url.searchParams.get('search[filter_float_price:to]');
   const urlDistance = urlDistanceKm(url);
   const distanceKm = optionalFloatEnv('GQL_DISTANCE_KM', 1, 200) ?? urlDistance;
-  // Client-side guard only matters when the server-side radius is off; keep it
-  // loose so it never contradicts OLX's own (wider) notion of distance.
-  const guardDistanceKm =
-    optionalFloatEnv('MAX_DISTANCE_KM', 1, 200) ?? (distanceKm !== null ? Math.max(distanceKm * 2, 30) : 30);
+  // No city and no radius means an all-Ukraine search. Only apply a client-side
+  // guard when MAX_DISTANCE_KM is explicitly set; a default 30 km would silently
+  // cut every ad outside Kyiv.
+  const guardDistanceKm = optionalFloatEnv('MAX_DISTANCE_KM', 1, 200);
 
   return {
     url,
@@ -197,12 +197,12 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
       ? {
           url: process.env.GQL_URL?.trim() || 'https://production-graphql.olx.ua/graphql',
           categoryId: (process.env.GQL_CATEGORY_ID ?? '101').trim(),
-          cityId: (process.env.GQL_CITY_ID ?? '268').trim(),
+          cityId: (process.env.GQL_CITY_ID ?? '').trim(),
           priceFrom,
           priceTo,
           distanceKm,
           maxDistanceKm: guardDistanceKm,
-          maxPages: intEnv('GQL_MAX_PAGES', 4, 1, 10),
+          maxPages: intEnv('GQL_MAX_PAGES', 10, 1, 10),
         }
       : undefined,
     fast: boolEnv('FAST_LANE_ENABLED', true)
@@ -215,7 +215,7 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
             curlBin: process.env.CURL_BIN?.trim() || (process.platform === 'win32' ? 'curl.exe' : 'curl'),
             url: process.env.REST_URL?.trim() || 'https://www.olx.ua/api/v1/offers',
             categoryId: (process.env.GQL_CATEGORY_ID ?? '101').trim(),
-            cityId: (process.env.GQL_CITY_ID ?? '268').trim(),
+            cityId: (process.env.GQL_CITY_ID ?? '').trim(),
             distanceKm,
             priceFrom,
             priceTo,
@@ -230,9 +230,10 @@ export function loadConfig(options: { dryRun: boolean }): WatchConfig {
           stateFile: join(stateDir, 'shadow-state.json'),
           intervalMs: intEnv('SHADOW_INTERVAL_MINUTES', 10, 1, 1440) * 60_000,
           maxAgeHours: intEnv('SHADOW_MAX_AGE_HOURS', 48, 1, 720),
-          maxDistanceKm: guardDistanceKm,
+          maxDistanceKm:
+            optionalFloatEnv('SHADOW_MAX_DISTANCE_KM', 1, 200) ?? guardDistanceKm,
           categoryId: (process.env.SHADOW_CATEGORY_ID ?? '101').trim(),
-          cityId: (process.env.GQL_CITY_ID ?? '268').trim(),
+          cityId: (process.env.GQL_CITY_ID ?? '').trim(),
           distanceKm,
           priceFrom,
           priceTo,

@@ -17,8 +17,8 @@ export interface ShadowConfig {
   intervalMs: number;
   /** Only compare ads published within this window. */
   maxAgeHours: number;
-  /** Drop GQL ads farther than this from the city centre. */
-  maxDistanceKm: number;
+  /** Optional guard: drop GQL ads farther than this from the city centre. */
+  maxDistanceKm: number | null;
   categoryId: string;
   /** OLX city id; required for the server-side `distance` filter (Kyiv = 268). */
   cityId: string;
@@ -99,9 +99,11 @@ async function fetchGql(config: ShadowConfig): Promise<{ ads: GqlAd[]; ms: numbe
   const ads = new Map<number, GqlAd>();
   const params: Array<{ key: string; value: string }> = [
     { key: 'category_id', value: config.categoryId },
-    { key: 'city_id', value: config.cityId },
-    { key: 'sort_by', value: NEWEST_FIRST },
   ];
+  if (config.cityId) {
+    params.push({ key: 'city_id', value: config.cityId });
+  }
+  params.push({ key: 'sort_by', value: NEWEST_FIRST });
   if (config.distanceKm !== null) {
     params.push({ key: 'distance', value: String(config.distanceKm) });
   }
@@ -241,7 +243,12 @@ export async function runShadow(config: ShadowConfig, url: URL): Promise<void> {
       ...ad,
       distanceKm: ad.lat && ad.lon ? haversineKm(KYIV, { lat: ad.lat, lon: ad.lon }) : null,
     }))
-    .filter((ad) => ad.distanceKm === null || ad.distanceKm <= config.maxDistanceKm);
+    .filter(
+      (ad) =>
+        config.maxDistanceKm === null ||
+        ad.distanceKm === null ||
+        ad.distanceKm <= config.maxDistanceKm,
+    );
 
   const gqlIds = new Set(gqlAds.map((ad) => ad.id));
 

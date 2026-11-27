@@ -124,7 +124,7 @@ export async function fetchFast(config: WatchConfig, lastSeenId: number): Promis
         job.channel === 'rest' &&
         config.gql &&
         config.gql.distanceKm === null &&
-        config.gql.maxDistanceKm > 0
+        config.gql.maxDistanceKm !== null
       ) {
         const maxDistanceKm = config.gql.maxDistanceKm;
         ads = ads.filter((ad) => {

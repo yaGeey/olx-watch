@@ -177,7 +177,7 @@ function snippet(body: string, max = 300): string {
 function buildUrl(config: RestConfig, lastSeenId: number): string {
   const url = new URL(config.url);
   url.searchParams.set('category_id', config.categoryId);
-  url.searchParams.set('city_id', config.cityId);
+  if (config.cityId) url.searchParams.set('city_id', config.cityId);
   url.searchParams.set('sort_by', 'created_at:desc');
   url.searchParams.set('limit', String(config.limit));
   url.searchParams.set('offset', '0');

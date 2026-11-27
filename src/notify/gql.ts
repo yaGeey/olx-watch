@@ -29,11 +29,10 @@ export interface GqlConfig {
    */
   distanceKm: number | null;
   /**
-   * Client-side sanity guard, used only when `distanceKm` is null (or when OLX
-   * is expected to ignore the key). Kept generous on purpose: it must not fight
-   * OLX's own radius.
+   * Optional client-side guard, used only when `distanceKm` is null and this is
+   * explicitly configured. Null means no distance filtering (all Ukraine).
    */
-  maxDistanceKm: number;
+  maxDistanceKm: number | null;
   /** Hard cap on 50-item pages per request. */
   maxPages: number;
 }
@@ -280,9 +279,11 @@ export async function fetchGqlAds(
 
   const searchParameters: Array<{ key: string; value: string }> = [
     { key: 'category_id', value: config.categoryId },
-    { key: 'city_id', value: config.cityId },
-    { key: 'sort_by', value: NEWEST_FIRST },
   ];
+  if (config.cityId) {
+    searchParameters.push({ key: 'city_id', value: config.cityId });
+  }
+  searchParameters.push({ key: 'sort_by', value: NEWEST_FIRST });
   if (config.distanceKm !== null) {
     searchParameters.push({ key: 'distance', value: String(config.distanceKm) });
   }
@@ -356,8 +357,12 @@ export async function fetchGqlAds(
         typeof lat === 'number' && typeof lon === 'number' ? haversineKm(KYIV, { lat, lon }) : null;
       // When the server-side radius is active, trust OLX's own notion of distance
       // (it is looser than a straight-line circle: suburbs remain included).
-      const guardActive = config.distanceKm === null;
-      if (guardActive && distanceKm !== null && distanceKm > config.maxDistanceKm) {
+      if (
+        config.distanceKm === null &&
+        config.maxDistanceKm !== null &&
+        distanceKm !== null &&
+        distanceKm > config.maxDistanceKm
+      ) {
         filteredByDistance += 1;
         continue;
       }
